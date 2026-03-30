@@ -1,0 +1,76 @@
+#!/usr/bin/swift
+import Foundation
+import CoreAudio
+
+var propertyAddress = AudioObjectPropertyAddress(
+    mSelector: kAudioHardwarePropertyDevices,
+    mScope: kAudioObjectPropertyScopeGlobal,
+    mElement: kAudioObjectPropertyElementMain
+)
+
+var dataSize: UInt32 = 0
+AudioObjectGetPropertyDataSize(UInt32(kAudioObjectSystemObject), &propertyAddress, 0, nil, &dataSize)
+
+let deviceCount = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+var deviceIDs = [AudioDeviceID](repeating: 0, count: deviceCount)
+AudioObjectGetPropertyData(UInt32(kAudioObjectSystemObject), &propertyAddress, 0, nil, &dataSize, &deviceIDs)
+
+var fixedCount = 0
+
+for deviceID in deviceIDs {
+    var deviceName: CFString = "" as CFString
+    var nameSize = UInt32(MemoryLayout<CFString>.size)
+    var nameAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioObjectPropertyName,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+
+    withUnsafeMutablePointer(to: &deviceName) { namePtr in
+        AudioObjectGetPropertyData(deviceID, &nameAddress, 0, nil, &nameSize, namePtr)
+    }
+
+    var leftVolume: Float32 = 0.0
+    var rightVolume: Float32 = 0.0
+
+    var volAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyVolumeScalar,
+        mScope: kAudioDevicePropertyScopeOutput,
+        mElement: 1 // Channel 1 (Left)
+    )
+
+    var volSize = UInt32(MemoryLayout<Float32>.size)
+    let leftStatus = AudioObjectGetPropertyData(deviceID, &volAddress, 0, nil, &volSize, &leftVolume)
+
+    volAddress.mElement = 2 // Channel 2 (Right)
+    volSize = UInt32(MemoryLayout<Float32>.size)
+    let rightStatus = AudioObjectGetPropertyData(deviceID, &volAddress, 0, nil, &volSize, &rightVolume)
+
+    if leftStatus == noErr && rightStatus == noErr {
+        if leftVolume != rightVolume {
+            let maxVol = max(leftVolume, rightVolume)
+            var newVol = maxVol
+            volAddress.mElement = 1
+            AudioObjectSetPropertyData(deviceID, &volAddress, 0, nil, volSize, &newVol)
+            volAddress.mElement = 2
+            AudioObjectSetPropertyData(deviceID, &volAddress, 0, nil, volSize, &newVol)
+
+            let lVolStr = String(format: "%.1f", leftVolume * 100)
+            let rVolStr = String(format: "%.1f", rightVolume * 100)
+            let nVolStr = String(format: "%.1f", newVol * 100)
+
+            print("Fixed [\(deviceName)]: L \(lVolStr)% / R \(rVolStr)% -> balanced at \(nVolStr)%")
+            fixedCount += 1
+        } else {
+            let volStr = String(format: "%.1f", leftVolume * 100)
+            print("OK    [\(deviceName)]: balanced at \(volStr)%")
+        }
+    }
+}
+
+print("----------------------------------------")
+if fixedCount == 0 {
+    print("All audio devices are balanced. Nothing to fix.")
+} else {
+    print("Done! Fixed \(fixedCount) audio device(s) with imbalanced stereo volume.")
+}
